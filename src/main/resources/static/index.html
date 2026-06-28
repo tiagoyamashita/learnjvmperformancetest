@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JVM Performance Lab</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            --bg: #0f172a;
+            --panel: #1e293b;
+            --text: #e2e8f0;
+            --muted: #94a3b8;
+            --accent: #38bdf8;
+            --success: #4ade80;
+            --warning: #fbbf24;
+            --danger: #f87171;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: "Segoe UI", system-ui, sans-serif;
+            background: linear-gradient(160deg, #020617, #0f172a 40%, #1e1b4b);
+            color: var(--text);
+            min-height: 100vh;
+        }
+
+        main {
+            max-width: 900px;
+            margin: 0 auto;
+            padding: 2.5rem 1.5rem 3rem;
+        }
+
+        h1 {
+            margin: 0 0 0.5rem;
+            font-size: 2rem;
+        }
+
+        .subtitle {
+            color: var(--muted);
+            margin-bottom: 2rem;
+        }
+
+        .card {
+            background: rgba(30, 41, 59, 0.85);
+            border: 1px solid rgba(148, 163, 184, 0.15);
+            border-radius: 16px;
+            padding: 1.5rem;
+            margin-bottom: 1.25rem;
+            backdrop-filter: blur(8px);
+        }
+
+        .status-row {
+            display: flex;
+            align-items: center;
+            gap: 0.75rem;
+            margin-bottom: 1rem;
+        }
+
+        .badge {
+            display: inline-block;
+            padding: 0.25rem 0.75rem;
+            border-radius: 999px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+        }
+
+        .badge-idle { background: #334155; color: var(--muted); }
+        .badge-running { background: #713f12; color: var(--warning); }
+        .badge-completed { background: #14532d; color: var(--success); }
+        .badge-failed { background: #7f1d1d; color: var(--danger); }
+
+        button {
+            background: var(--accent);
+            color: #082f49;
+            border: none;
+            border-radius: 10px;
+            padding: 0.85rem 1.4rem;
+            font-size: 1rem;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        button:hover:not(:disabled) {
+            filter: brightness(1.08);
+        }
+
+        .links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            margin-top: 1rem;
+        }
+
+        .link-btn,
+        .links a {
+            color: var(--accent);
+            text-decoration: none;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            padding: 0.5rem 0.85rem;
+            border-radius: 8px;
+            background: transparent;
+            font: inherit;
+            cursor: pointer;
+        }
+
+        .link-btn:hover,
+        .links a:hover {
+            background: rgba(56, 189, 248, 0.1);
+        }
+
+        .link-btn:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
+        pre {
+            background: #020617;
+            border-radius: 10px;
+            padding: 1rem;
+            overflow: auto;
+            max-height: 320px;
+            font-size: 0.85rem;
+            line-height: 1.45;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+
+        .meta {
+            color: var(--muted);
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+<main>
+    <h1>JVM Performance Lab</h1>
+    <p class="subtitle">Spring Boot virtual threads + Apache JMeter load test</p>
+
+    <section class="card">
+        <div class="status-row">
+            <span id="status-badge" class="badge badge-idle">Idle</span>
+            <span id="status-message" class="meta">Ready to run load test</span>
+        </div>
+        <p class="meta" id="status-times"></p>
+        <button id="run-btn" type="button">Run JMeter Load Test</button>
+        <div class="links">
+            <button class="link-btn" type="button" data-endpoint="/api/thread-info">Thread info</button>
+            <button class="link-btn" type="button" data-endpoint="/actuator/threaddump">Thread dump</button>
+            <button class="link-btn" type="button" data-endpoint="/actuator/metrics">Metrics</button>
+            <a id="report-link" href="/jmeter-report/index.html" target="_blank" hidden>Open HTML report</a>
+        </div>
+    </section>
+
+    <section class="card">
+        <h2 style="margin-top:0;font-size:1.1rem;">JMeter output</h2>
+        <pre id="log-output">Click "Run JMeter Load Test" to start.</pre>
+    </section>
+</main>
+
+<script>
+    const runBtn = document.getElementById('run-btn');
+    const statusBadge = document.getElementById('status-badge');
+    const statusMessage = document.getElementById('status-message');
+    const statusTimes = document.getElementById('status-times');
+    const logOutput = document.getElementById('log-output');
+    const reportLink = document.getElementById('report-link');
+    const inspectButtons = document.querySelectorAll('[data-endpoint]');
+
+    let pollTimer = null;
+
+    function formatJson(data) {
+        return JSON.stringify(data, null, 2);
+    }
+
+    async function fetchEndpoint(label, url) {
+        logOutput.textContent = 'Loading ' + label + '…';
+        inspectButtons.forEach(function (btn) { btn.disabled = true; });
+
+        try {
+            const response = await fetch(url, {
+                headers: { Accept: 'application/json' }
+            });
+            const body = await response.json();
+            logOutput.textContent = 'GET ' + url + '\nHTTP ' + response.status + '\n\n' + formatJson(body);
+        } catch (error) {
+            logOutput.textContent = 'GET ' + url + '\n\nError: ' + error.message;
+        } finally {
+            inspectButtons.forEach(function (btn) { btn.disabled = false; });
+            logOutput.scrollTop = 0;
+        }
+    }
+
+    inspectButtons.forEach(function (button) {
+        button.addEventListener('click', function () {
+            fetchEndpoint(button.textContent, button.dataset.endpoint);
+        });
+    });
+
+    function badgeClass(status) {
+        return 'badge badge-' + status.toLowerCase();
+    }
+
+    function renderState(state) {
+        statusBadge.textContent = state.status;
+        statusBadge.className = badgeClass(state.status);
+        statusMessage.textContent = state.message;
+
+        const times = [];
+        if (state.startedAt) times.push('Started: ' + state.startedAt);
+        if (state.finishedAt) times.push('Finished: ' + state.finishedAt);
+        if (state.exitCode >= 0) times.push('Exit code: ' + state.exitCode);
+        statusTimes.textContent = times.join(' · ');
+
+        logOutput.textContent = state.log || 'Waiting for output…';
+        logOutput.scrollTop = logOutput.scrollHeight;
+
+        reportLink.hidden = !state.reportReady;
+        runBtn.disabled = state.status === 'RUNNING';
+    }
+
+    async function fetchStatus() {
+        const response = await fetch('/api/jmeter/status');
+        const state = await response.json();
+        renderState(state);
+
+        if (state.status === 'RUNNING' && !pollTimer) {
+            pollTimer = setInterval(fetchStatus, 2000);
+        }
+        if (state.status !== 'RUNNING' && pollTimer) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+        }
+    }
+
+    runBtn.addEventListener('click', async () => {
+        runBtn.disabled = true;
+        logOutput.textContent = 'Starting JMeter…';
+
+        const response = await fetch('/api/jmeter/run', { method: 'POST' });
+        const state = await response.json();
+        renderState(state);
+
+        if (!pollTimer) {
+            pollTimer = setInterval(fetchStatus, 2000);
+        }
+    });
+
+    fetchStatus();
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+target/
+.idea/
+*.iml
+.vscode/
+*.class
+*.jar
+*.war
+*.log
+jmeter/results/*
+!jmeter/results/.gitkeep
