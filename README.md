@@ -1,4 +1,4 @@
-# learn-jvm-performance-test
+# jvm-performance-test
 
 A minimal Spring Boot app for learning **Java virtual threads** and load testing with **Apache JMeter**, with optional profiling via **JDK Mission Control (JMC)**.
 
